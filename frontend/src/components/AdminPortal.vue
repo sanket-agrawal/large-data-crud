@@ -49,6 +49,24 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>
           Analytics
         </button>
+
+        <button
+          class="nav-tab"
+          :class="{ active: currentTab === 'search_history' }"
+          @click="currentTab = 'search_history'"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          Search History
+        </button>
+
+        <button
+          class="nav-tab"
+          :class="{ active: currentTab === 'crm_leads' }"
+          @click="currentTab = 'crm_leads'"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+          CRM Calling
+        </button>
       </div>
 
       <div class="header-actions">
@@ -111,6 +129,9 @@
                 <div style="display: flex; align-items: center; gap: 8px;">
                   <span style="font-weight: 600; color: var(--text-primary);">{{ u.email }}</span>
                   <span v-if="u.id === user.id" style="font-size: 0.72rem; background: #e0f2fe; color: #0284c7; padding: 2px 6px; border-radius: 4px; font-weight: 600;">YOU</span>
+                </div>
+                <div v-if="u.full_name" style="font-size: 0.78rem; color: var(--text-muted); margin-top: 2px;">
+                  {{ u.full_name }}
                 </div>
               </td>
               <td>
@@ -394,6 +415,33 @@
       </div>
     </div>
 
+    <!-- TAB 5: FLOW 1 - SEARCH DONE HISTORY (ADMIN ONLY) -->
+    <AdminSearchHistory
+      v-if="currentTab === 'search_history'"
+      :token="token"
+      :api-base="apiBase"
+      :users-list="usersList"
+      @logout="$emit('logout')"
+    />
+
+    <!-- TAB 6: CRM CALLING OVERSIGHT (ALL RMs) -->
+    <div v-if="currentTab === 'crm_leads'">
+      <div style="margin-bottom: 16px;">
+        <h2 style="font-size: 1.4rem;">CRM Calling Oversight (All RMs)</h2>
+        <p style="color: var(--text-muted); font-size: 0.88rem;">
+          Filter and inspect captured leads, daily follow-ups, overdue tasks, and call updates across all Relationship Managers.
+        </p>
+      </div>
+      <CrmCallingView
+        :token="token"
+        :api-base="apiBase"
+        :is-admin-view="true"
+        :users-list="usersList"
+        @logout="$emit('logout')"
+        @show-toast="(m, t) => $emit('show-toast', m, t)"
+      />
+    </div>
+
     <!-- MODAL: ADD NEW USER -->
     <div v-if="showAddUserModal" class="modal-overlay" @click.self="showAddUserModal = false">
       <div class="modal-card">
@@ -410,6 +458,16 @@
         </div>
 
         <form @submit.prevent="submitAddUser">
+          <div class="modal-field">
+            <label class="modal-label">RM / User Full Name</label>
+            <input
+              v-model="newUserFullName"
+              type="text"
+              class="modal-input"
+              placeholder="e.g. Sanket Agrawal"
+            />
+          </div>
+
           <div class="modal-field">
             <label class="modal-label">User Email Address</label>
             <input
@@ -552,6 +610,8 @@
 
 <script setup>
 import { ref, watch, onMounted } from 'vue'
+import AdminSearchHistory from './AdminSearchHistory.vue'
+import CrmCallingView from './CrmCallingView.vue'
 
 const props = defineProps({
   token: { type: String, required: true },
@@ -561,12 +621,13 @@ const props = defineProps({
 
 const emit = defineEmits(['logout', 'switch-to-user', 'show-toast'])
 
-const currentTab = ref('users') // 'users', 'import', 'records', 'stats'
+const currentTab = ref('users') // 'users', 'import', 'records', 'stats', 'search_history', 'crm_leads'
 
 // --- Users Management State ---
 const usersList = ref([])
 const usersLoading = ref(false)
 const showAddUserModal = ref(false)
+const newUserFullName = ref('')
 const newUserEmail = ref('')
 const newUserPassword = ref('')
 const newUserRole = ref('user')
@@ -645,6 +706,7 @@ const submitAddUser = async () => {
         'Authorization': `Bearer ${props.token}`
       },
       body: JSON.stringify({
+        full_name: newUserFullName.value.trim(),
         email: newUserEmail.value.trim(),
         password: newUserPassword.value.trim() || null,
         role: newUserRole.value
@@ -654,6 +716,7 @@ const submitAddUser = async () => {
     if (!res.ok) throw new Error(data.detail || 'Failed to create user')
 
     showAddUserModal.value = false
+    newUserFullName.value = ''
     newUserEmail.value = ''
     newUserPassword.value = ''
     newUserRole.value = 'user'

@@ -32,7 +32,19 @@ from auth import (
     set_user_active_status,
     reset_user_one_time_password,
     user_change_password,
-    delete_user_account
+    delete_user_account,
+    update_user_name
+)
+
+from crm import (
+    init_crm_db,
+    record_search_and_auto_capture,
+    add_manual_lead,
+    get_search_history,
+    list_crm_leads,
+    update_crm_lead,
+    get_lead_history,
+    get_crm_options
 )
 
 from contextlib import asynccontextmanager
@@ -66,8 +78,9 @@ def get_current_admin(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize DuckDB tables and SQLite Auth DB on application startup."""
+    """Initialize DuckDB tables, Auth DB, and CRM DB on application startup."""
     init_auth_db()
+    init_crm_db()
     init_db()
     yield
 
@@ -99,6 +112,30 @@ class CreateUserRequest(BaseModel):
     email: str
     password: Optional[str] = None
     role: Optional[str] = "user"
+    full_name: Optional[str] = ""
+
+class UpdateUserNameRequest(BaseModel):
+    full_name: str
+
+class ManualLeadRequest(BaseModel):
+    id: Optional[int] = None
+    reg_no: str
+    name: Optional[str] = ""
+    mobile: Optional[str] = ""
+    address: Optional[str] = ""
+    pincode: Optional[str] = ""
+    rto: Optional[str] = ""
+    make: Optional[str] = ""
+    model_variant: Optional[str] = ""
+
+class UpdateLeadRequest(BaseModel):
+    call_status: Optional[str] = ""
+    lead_status: Optional[str] = ""
+    lead_stage: Optional[str] = ""
+    lead_intent: Optional[str] = ""
+    activity: Optional[str] = ""
+    followup_at: Optional[str] = None
+    remarks: Optional[str] = ""
 
 class UpdateUserStatusRequest(BaseModel):
     is_active: bool
@@ -144,6 +181,8 @@ def login_endpoint(req: LoginRequest):
         "user": {
             "id": auth_res["id"],
             "email": auth_res["email"],
+            "full_name": auth_res.get("full_name", ""),
+            "display_name": auth_res.get("display_name", auth_res["email"]),
             "role": auth_res["role"],
             "must_change_password": auth_res["must_change_password"]
         }
@@ -154,6 +193,8 @@ def get_current_user_profile(user: Dict[str, Any] = Depends(get_current_user)):
     return {
         "id": user["id"],
         "email": user["email"],
+        "full_name": user.get("full_name", ""),
+        "display_name": user.get("display_name", user["email"]),
         "role": user["role"],
         "must_change_password": user["must_change_password"]
     }
@@ -182,7 +223,7 @@ def get_users_list(admin: Dict[str, Any] = Depends(get_current_admin)):
 @app.post("/api/admin/users")
 def add_new_user(req: CreateUserRequest, admin: Dict[str, Any] = Depends(get_current_admin)):
     role = "admin" if req.role == "admin" else "user"
-    ok, msg, otp = create_user_account(req.email, req.password, role)
+    ok, msg, otp = create_user_account(req.email, req.password, role, req.full_name)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
     return {
@@ -191,6 +232,13 @@ def add_new_user(req: CreateUserRequest, admin: Dict[str, Any] = Depends(get_cur
         "one_time_password": otp,
         "email": req.email.strip().lower()
     }
+
+@app.patch("/api/admin/users/{user_id}/name")
+def update_user_name_endpoint(user_id: int, req: UpdateUserNameRequest, admin: Dict[str, Any] = Depends(get_current_admin)):
+    ok, msg = update_user_name(user_id, req.full_name)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"status": "success", "message": msg}
 
 @app.patch("/api/admin/users/{user_id}/status")
 def update_user_status(user_id: int, req: UpdateUserStatusRequest, admin: Dict[str, Any] = Depends(get_current_admin)):
@@ -260,7 +308,7 @@ def search_endpoint(
                 "data": []
             }
 
-        return search_records(
+        res = search_records(
             query=query.strip(),
             strict_reg_no=True,
             page=page,
@@ -268,6 +316,18 @@ def search_endpoint(
             sort_by=sort_by,
             sort_order=sort_order
         )
+        if page == 1:
+            try:
+                crm_meta = record_search_and_auto_capture(
+                    user_id=current_user["id"],
+                    raw_query=query.strip(),
+                    search_res=res,
+                    auto_add=True
+                )
+                res["crm_meta"] = crm_meta
+            except Exception as e:
+                print(f"[CRM WARNING] Failed to capture search/lead: {e}")
+        return res
 
     # Admin Portal search (supports filters and multi-column browsing)
     return search_records(
@@ -287,6 +347,118 @@ def search_endpoint(
 @app.get("/api/stats")
 def stats_endpoint(current_user: Dict[str, Any] = Depends(get_current_user)):
     return get_dashboard_stats()
+
+# --- CRM Flow 1 (Admin Only: Search History) & Flow 2 (RM Calling + Tasks) ---
+
+@app.get("/api/crm/options")
+def crm_options_endpoint(current_user: Dict[str, Any] = Depends(get_current_user)):
+    return get_crm_options()
+
+@app.get("/api/admin/search-history")
+def admin_search_history_endpoint(
+    user_id: Optional[int] = Query(None, description="Filter by RM user ID"),
+    found: str = Query("all", pattern="^(all|found|not_found)$"),
+    date_from: Optional[str] = Query(None, description="Start date YYYY-MM-DD (IST)"),
+    date_to: Optional[str] = Query(None, description="End date YYYY-MM-DD (IST)"),
+    query: Optional[str] = Query(None, description="Filter by searched car number or mobile"),
+    page: int = Query(1, ge=1),
+    limit: int = Query(50, ge=1, le=200),
+    admin: Dict[str, Any] = Depends(get_current_admin)
+):
+    """Flow 1 (Admin Only): View all RM search history with Date, RM, and Found/Not Found filters."""
+    return get_search_history(
+        user_id=user_id,
+        found_filter=found,
+        date_from=date_from,
+        date_to=date_to,
+        query=query,
+        page=page,
+        limit=limit
+    )
+
+@app.get("/api/crm/leads")
+def crm_list_leads_endpoint(
+    task_bucket: str = Query("all", pattern="^(all|daily|overdue|uncalled|closed)$"),
+    user_id: Optional[int] = Query(None, description="RM filter (Admin only)"),
+    date_from: Optional[str] = Query(None, description="Follow-up from date/datetime (IST)"),
+    date_to: Optional[str] = Query(None, description="Follow-up to date/datetime (IST)"),
+    call_status: Optional[str] = Query(None),
+    lead_status: Optional[str] = Query(None),
+    lead_stage: Optional[str] = Query(None),
+    lead_intent: Optional[str] = Query(None),
+    activity: Optional[str] = Query(None),
+    query: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    limit: int = Query(50, ge=1, le=200),
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Flow 2: CRM Calling, Daily Tasks & Overdue Tasks.
+    Standard users (RMs) see only their own leads; Admins can view all or filter by RM.
+    """
+    if current_user.get("must_change_password"):
+        raise HTTPException(status_code=403, detail="You must change your one-time password before accessing CRM.")
+
+    is_admin = (current_user.get("role") == "admin")
+    target_user_id = user_id if is_admin else current_user["id"]
+
+    return list_crm_leads(
+        assigned_user_id=target_user_id,
+        task_bucket=task_bucket,
+        date_from=date_from,
+        date_to=date_to,
+        call_status=call_status,
+        lead_status=lead_status,
+        lead_stage=lead_stage,
+        lead_intent=lead_intent,
+        activity=activity,
+        query=query,
+        page=page,
+        limit=limit
+    )
+
+@app.post("/api/crm/leads")
+def crm_add_manual_lead_endpoint(
+    req: ManualLeadRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Manually add a matched record to RM's CRM Calling list (e.g. from >5 fleet mobile results)."""
+    try:
+        return add_manual_lead(current_user["id"], req.model_dump())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.put("/api/crm/leads/{lead_id}")
+def crm_update_lead_endpoint(
+    lead_id: int,
+    req: UpdateLeadRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Update calling details, stage, status, intent, activity, follow-up & remarks for a lead."""
+    ok, msg, updated_lead = update_crm_lead(
+        lead_id=lead_id,
+        current_user=current_user,
+        call_status=req.call_status or "",
+        lead_status=req.lead_status or "",
+        lead_stage=req.lead_stage or "",
+        lead_intent=req.lead_intent or "",
+        activity=req.activity or "",
+        followup_at=req.followup_at,
+        remarks=req.remarks or ""
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"status": "success", "message": msg, "lead": updated_lead}
+
+@app.get("/api/crm/leads/{lead_id}/history")
+def crm_lead_history_endpoint(
+    lead_id: int,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    ok, msg, payload = get_lead_history(lead_id, current_user)
+    if not ok:
+        raise HTTPException(status_code=404 if msg == "Lead not found." else 403, detail=msg)
+    return payload
 
 # --- Admin Ingestion & Record CRUD Endpoints (ADMIN ONLY) ---
 

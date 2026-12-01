@@ -69,6 +69,7 @@ def init_auth_db():
                     CREATE TABLE IF NOT EXISTS users (
                         id SERIAL PRIMARY KEY,
                         email VARCHAR(255) UNIQUE NOT NULL,
+                        full_name VARCHAR(255) DEFAULT '',
                         password_hash VARCHAR(255) NOT NULL,
                         role VARCHAR(50) NOT NULL DEFAULT 'user',
                         is_active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -77,6 +78,7 @@ def init_auth_db():
                         last_login_at TIMESTAMP
                     );
                 """)
+                cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS full_name VARCHAR(255) DEFAULT '';")
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS sessions (
                         token VARCHAR(255) PRIMARY KEY,
@@ -117,6 +119,7 @@ def init_auth_db():
                 CREATE TABLE IF NOT EXISTS users (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     email TEXT UNIQUE NOT NULL COLLATE NOCASE,
+                    full_name TEXT DEFAULT '',
                     password_hash TEXT NOT NULL,
                     role TEXT NOT NULL DEFAULT 'user',
                     is_active INTEGER NOT NULL DEFAULT 1,
@@ -125,6 +128,9 @@ def init_auth_db():
                     last_login_at TIMESTAMP
                 );
             """)
+            cols_info = [r["name"] for r in conn.execute("PRAGMA table_info(users);").fetchall()]
+            if "full_name" not in cols_info:
+                conn.execute("ALTER TABLE users ADD COLUMN full_name TEXT DEFAULT '';")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS sessions (
                     token TEXT PRIMARY KEY,
@@ -153,6 +159,11 @@ def init_auth_db():
     finally:
         conn.close()
 
+def _display_name(email: str, full_name: Optional[str] = None) -> str:
+    if full_name and str(full_name).strip():
+        return str(full_name).strip()
+    return (email or "").split("@")[0]
+
 def authenticate_user(email: str, password: str) -> Optional[Dict[str, Any]]:
     clean_email = email.strip().lower()
     admin_default_pw = os.getenv("ADMIN_PASSWORD", "AdminPass2026!").strip()
@@ -163,7 +174,7 @@ def authenticate_user(email: str, password: str) -> Optional[Dict[str, Any]]:
             conn = get_pg_connection()
             with conn.cursor() as cur:
                 cur.execute("""
-                    SELECT id, email, password_hash, role, is_active, must_change_password 
+                    SELECT id, email, COALESCE(full_name, '') AS full_name, password_hash, role, is_active, must_change_password 
                     FROM users 
                     WHERE LOWER(email) = LOWER(%s);
                 """, (clean_email,))
@@ -209,6 +220,8 @@ def authenticate_user(email: str, password: str) -> Optional[Dict[str, Any]]:
                 return {
                     "id": row["id"],
                     "email": row["email"],
+                    "full_name": row["full_name"] or "",
+                    "display_name": _display_name(row["email"], row["full_name"]),
                     "role": row["role"],
                     "is_active": bool(row["is_active"]),
                     "must_change_password": must_change
@@ -220,7 +233,7 @@ def authenticate_user(email: str, password: str) -> Optional[Dict[str, Any]]:
     conn = get_sqlite_connection()
     try:
         cur = conn.execute("""
-            SELECT id, email, password_hash, role, is_active, must_change_password 
+            SELECT id, email, COALESCE(full_name, '') AS full_name, password_hash, role, is_active, must_change_password 
             FROM users 
             WHERE email = ?;
         """, (clean_email,))
@@ -252,6 +265,8 @@ def authenticate_user(email: str, password: str) -> Optional[Dict[str, Any]]:
         return {
             "id": row["id"],
             "email": row["email"],
+            "full_name": row["full_name"] or "",
+            "display_name": _display_name(row["email"], row["full_name"]),
             "role": row["role"],
             "is_active": bool(row["is_active"]),
             "must_change_password": must_change
@@ -290,7 +305,7 @@ def get_user_by_token(token: str) -> Optional[Dict[str, Any]]:
             conn = get_pg_connection()
             with conn.cursor() as cur:
                 cur.execute("""
-                    SELECT u.id, u.email, u.role, u.is_active, u.must_change_password
+                    SELECT u.id, u.email, COALESCE(u.full_name, '') AS full_name, u.role, u.is_active, u.must_change_password
                     FROM sessions s
                     JOIN users u ON s.user_id = u.id
                     WHERE s.token = %s;
@@ -311,6 +326,8 @@ def get_user_by_token(token: str) -> Optional[Dict[str, Any]]:
                 return {
                     "id": row["id"],
                     "email": row["email"],
+                    "full_name": row["full_name"] or "",
+                    "display_name": _display_name(row["email"], row["full_name"]),
                     "role": row["role"],
                     "is_active": bool(row["is_active"]),
                     "must_change_password": bool(row["must_change_password"])
@@ -321,7 +338,7 @@ def get_user_by_token(token: str) -> Optional[Dict[str, Any]]:
     conn = get_sqlite_connection()
     try:
         cur = conn.execute("""
-            SELECT u.id, u.email, u.role, u.is_active, u.must_change_password
+            SELECT u.id, u.email, COALESCE(u.full_name, '') AS full_name, u.role, u.is_active, u.must_change_password
             FROM sessions s
             JOIN users u ON s.user_id = u.id
             WHERE s.token = ?;
@@ -338,6 +355,8 @@ def get_user_by_token(token: str) -> Optional[Dict[str, Any]]:
         return {
             "id": row["id"],
             "email": row["email"],
+            "full_name": row["full_name"] or "",
+            "display_name": _display_name(row["email"], row["full_name"]),
             "role": row["role"],
             "is_active": bool(row["is_active"]),
             "must_change_password": bool(row["must_change_password"])
@@ -366,12 +385,13 @@ def invalidate_session(token: str):
     finally:
         conn.close()
 
-def create_user_account(email: str, password: Optional[str] = None, role: str = "user") -> Tuple[bool, str, str]:
+def create_user_account(email: str, password: Optional[str] = None, role: str = "user", full_name: Optional[str] = None) -> Tuple[bool, str, str]:
     """
     Creates a new user account with email and master/initial password.
     Enforces must_change_password = True on first login.
     """
     clean_email = email.strip().lower()
+    clean_name = (full_name or "").strip()
     if not clean_email or "@" not in clean_email:
         return False, "Invalid email address format.", ""
 
@@ -389,9 +409,9 @@ def create_user_account(email: str, password: Optional[str] = None, role: str = 
                 
                 pw_hash = hash_password(initial_pwd)
                 cur.execute("""
-                    INSERT INTO users (email, password_hash, role, is_active, must_change_password)
-                    VALUES (%s, %s, %s, TRUE, TRUE);
-                """, (clean_email, pw_hash, role))
+                    INSERT INTO users (email, full_name, password_hash, role, is_active, must_change_password)
+                    VALUES (%s, %s, %s, %s, TRUE, TRUE);
+                """, (clean_email, clean_name, pw_hash, role))
             conn.commit()
             conn.close()
             return True, "User created successfully with master password.", initial_pwd
@@ -407,9 +427,9 @@ def create_user_account(email: str, password: Optional[str] = None, role: str = 
             
             pw_hash = hash_password(initial_pwd)
             conn.execute("""
-                INSERT INTO users (email, password_hash, role, is_active, must_change_password)
-                VALUES (?, ?, ?, 1, 1);
-            """, (clean_email, pw_hash, role))
+                INSERT INTO users (email, full_name, password_hash, role, is_active, must_change_password)
+                VALUES (?, ?, ?, ?, 1, 1);
+            """, (clean_email, clean_name, pw_hash, role))
             
         return True, "User created successfully with master password.", initial_pwd
     except Exception as e:
@@ -423,7 +443,7 @@ def list_all_users() -> List[Dict[str, Any]]:
             conn = get_pg_connection()
             with conn.cursor() as cur:
                 cur.execute("""
-                    SELECT id, email, role, is_active, must_change_password, created_at, last_login_at
+                    SELECT id, email, COALESCE(full_name, '') AS full_name, role, is_active, must_change_password, created_at, last_login_at
                     FROM users
                     ORDER BY id ASC;
                 """)
@@ -433,6 +453,8 @@ def list_all_users() -> List[Dict[str, Any]]:
                 {
                     "id": row["id"],
                     "email": row["email"],
+                    "full_name": row["full_name"] or "",
+                    "display_name": _display_name(row["email"], row["full_name"]),
                     "role": row["role"],
                     "is_active": bool(row["is_active"]),
                     "must_change_password": bool(row["must_change_password"]),
@@ -447,7 +469,7 @@ def list_all_users() -> List[Dict[str, Any]]:
     conn = get_sqlite_connection()
     try:
         cur = conn.execute("""
-            SELECT id, email, role, is_active, must_change_password, created_at, last_login_at
+            SELECT id, email, COALESCE(full_name, '') AS full_name, role, is_active, must_change_password, created_at, last_login_at
             FROM users
             ORDER BY id ASC;
         """)
@@ -455,6 +477,8 @@ def list_all_users() -> List[Dict[str, Any]]:
             {
                 "id": row["id"],
                 "email": row["email"],
+                "full_name": row["full_name"] or "",
+                "display_name": _display_name(row["email"], row["full_name"]),
                 "role": row["role"],
                 "is_active": bool(row["is_active"]),
                 "must_change_password": bool(row["must_change_password"]),
@@ -463,6 +487,32 @@ def list_all_users() -> List[Dict[str, Any]]:
             }
             for row in cur.fetchall()
         ]
+    finally:
+        conn.close()
+
+def update_user_name(user_id: int, full_name: str) -> Tuple[bool, str]:
+    clean_name = (full_name or "").strip()
+    if is_postgres_enabled():
+        try:
+            conn = get_pg_connection()
+            with conn.cursor() as cur:
+                cur.execute("UPDATE users SET full_name = %s WHERE id = %s;", (clean_name, user_id))
+                if cur.rowcount == 0:
+                    conn.close()
+                    return False, "User not found."
+            conn.commit()
+            conn.close()
+            return True, "User name updated."
+        except Exception as e:
+            return False, str(e)
+
+    conn = get_sqlite_connection()
+    try:
+        with conn:
+            cur = conn.execute("UPDATE users SET full_name = ? WHERE id = ?;", (clean_name, user_id))
+            if cur.rowcount == 0:
+                return False, "User not found."
+        return True, "User name updated."
     finally:
         conn.close()
 

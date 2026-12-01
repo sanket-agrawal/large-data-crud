@@ -1,5 +1,5 @@
 <template>
-  <div class="mobile-search-container">
+  <div class="mobile-search-container" :class="{ 'wide-crm': activeUserTab !== 'search' }">
     <!-- Top Mobile Header -->
     <header class="mobile-header">
       <div class="user-profile-badge">
@@ -7,8 +7,8 @@
           {{ userEmailInitial }}
         </div>
         <div class="user-info-text">
-          <span class="user-email-text" :title="user?.email">{{ user?.email }}</span>
-          <span class="user-role-tag">{{ user?.role === 'admin' ? 'Administrator' : 'Standard User' }}</span>
+          <span class="user-email-text" :title="user?.email">{{ user?.display_name || user?.email }}</span>
+          <span class="user-role-tag">{{ user?.role === 'admin' ? 'Administrator' : 'Relationship Manager (RM)' }}</span>
         </div>
       </div>
 
@@ -44,7 +44,48 @@
       </div>
     </header>
 
-    <!-- Strict Vehicle Number Search Box -->
+    <!-- Flow 2 RM Navigation Bar: Search | Daily & Overdue Tasks | CRM Calling -->
+    <nav class="rm-nav-bar">
+      <button
+        type="button"
+        class="rm-nav-btn"
+        :class="{ active: activeUserTab === 'search' }"
+        @click="activeUserTab = 'search'"
+      >
+        <span>🔍 Search</span>
+      </button>
+
+      <button
+        type="button"
+        class="rm-nav-btn"
+        :class="{ active: activeUserTab === 'tasks' }"
+        @click="openTasksTab"
+      >
+        <span>🔥 Daily &amp; Overdue</span>
+        <span v-if="taskCounts.overdue > 0" class="nav-count-badge danger" title="Overdue tasks">
+          {{ taskCounts.overdue }}
+        </span>
+        <span v-if="taskCounts.daily > 0" class="nav-count-badge primary" title="Daily tasks today">
+          {{ taskCounts.daily }}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        class="rm-nav-btn"
+        :class="{ active: activeUserTab === 'crm' }"
+        @click="openCrmTab"
+      >
+        <span>📞 CRM Calling</span>
+        <span v-if="taskCounts.all > 0" class="nav-count-badge neutral">
+          {{ taskCounts.all }}
+        </span>
+      </button>
+    </nav>
+
+    <!-- VIEW A: VEHICLE & MOBILE SEARCH -->
+    <div v-show="activeUserTab === 'search'">
+    <!-- Strict Vehicle & Mobile Search Box -->
     <div class="search-box-card">
       <form class="big-search-input-wrapper" @submit.prevent="handleSearch">
         <span class="big-search-icon">
@@ -54,7 +95,7 @@
           v-model="searchQuery"
           type="text"
           class="big-search-input"
-          placeholder="Enter Vehicle Number (e.g. MH12SM5430)..."
+          placeholder="Enter Vehicle Number (e.g. MH12SM5430) or 10-digit Mobile..."
           autocomplete="off"
           autocorrect="off"
           spellcheck="false"
@@ -99,16 +140,16 @@
         <button
           type="button"
           class="filter-chip"
-          @click="quickSearch('MH14HZ747')"
+          @click="quickSearch('14HZ7')"
         >
-          MH14HZ747
+          14HZ7
         </button>
         <button
           type="button"
           class="filter-chip"
-          @click="quickSearch('14HZ7')"
+          @click="quickSearch('9850139090')"
         >
-          14HZ7
+          📱 9850139090
         </button>
       </div>
     </div>
@@ -118,29 +159,29 @@
       <div class="search-hero-icon">🚗</div>
       <h2 class="search-hero-title">Vehicle Lookup Portal</h2>
       <p class="search-hero-subtitle">
-        Enter the vehicle registration number above to look up owner, model, contact, and registration details.
+        Enter a vehicle registration number or 10-digit mobile number above. Found leads are automatically added to your CRM Calling list.
       </p>
 
       <div class="hero-tips-grid">
         <div class="hero-tip-card">
           <div class="tip-icon">⚡</div>
           <div class="tip-body">
-            <strong>Sub-10ms Instant Lookup</strong>
-            <span>Direct index search on vehicle registration number</span>
+            <strong>Auto-Capture to CRM</strong>
+            <span>Matched leads are automatically added to CRM Calling</span>
           </div>
         </div>
         <div class="hero-tip-card">
           <div class="tip-icon">🔍</div>
           <div class="tip-body">
-            <strong>Flexible Formatting</strong>
-            <span>Works with or without spaces (e.g. MH12SM5430 or MH 12 SM 5430)</span>
+            <strong>Vehicle &amp; 10-Digit Mobile</strong>
+            <span>Supports MH12SM5430, 14HZ7, or 9850139090</span>
           </div>
         </div>
         <div class="hero-tip-card">
-          <div class="tip-icon">📱</div>
+          <div class="tip-icon">🔥</div>
           <div class="tip-body">
-            <strong>Direct Call & Copy</strong>
-            <span>Quickly copy details or call the owner from your mobile</span>
+            <strong>Daily &amp; Overdue Tasks</strong>
+            <span>Never miss a follow-up with live task reminders</span>
           </div>
         </div>
       </div>
@@ -155,16 +196,16 @@
     <!-- STATE 3: No Results Found State -->
     <div v-else-if="hasSearched && records.length === 0" class="no-results-card">
       <div class="no-results-icon">❌</div>
-      <h3 class="no-results-title">No Vehicle Record Found</h3>
+      <h3 class="no-results-title">No Record Found</h3>
       <p class="no-results-query">
-        No record matches vehicle number "<strong>{{ lastQueriedText }}</strong>"
+        No record matches "<strong>{{ lastQueriedText }}</strong>"
       </p>
 
       <div class="no-results-tips">
         <div class="tips-heading">Tips for searching:</div>
         <ul>
-          <li>Enter a valid vehicle registration number (e.g., <strong>MH12SM5430</strong>, <strong>MH 12 SM 5430</strong>, or <strong>MH-12-SM-5430</strong>).</li>
-          <li>Edge cases like missing spaces, dashes, or missing leading zeros (e.g. <strong>MH14HZ7</strong> for <strong>MH14HZ0007</strong>) are automatically handled.</li>
+          <li>Enter a valid vehicle registration number (e.g., <strong>MH12SM5430</strong>, <strong>MH 12 SM 5430</strong>, or <strong>14HZ7</strong>).</li>
+          <li>Or enter a <strong>10-digit mobile number</strong> (e.g., <strong>9850139090</strong> or <strong>+91 9850139090</strong>).</li>
           <li>General keywords, cities, or area names (e.g., "pune", "kharadi") are not permitted.</li>
         </ul>
       </div>
@@ -235,7 +276,7 @@
             <span class="address-text">{{ record.address }}</span>
           </div>
 
-          <!-- Call & Copy Actions -->
+          <!-- Call, Copy & CRM Calling Actions -->
           <div class="card-action-bar" @click.stop>
             <a
               v-if="record.mobile"
@@ -254,6 +295,22 @@
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               <span>Copy</span>
+            </button>
+            <button
+              v-if="leadMap[(record.reg_no || '').toUpperCase()]"
+              type="button"
+              class="crm-added-btn"
+              @click="openCrmTab"
+            >
+              ✓ In CRM Calling
+            </button>
+            <button
+              v-else-if="user?.role !== 'admin'"
+              type="button"
+              class="crm-add-btn"
+              @click="addManualToCrm(record)"
+            >
+              + Add to Calling
             </button>
             <button
               type="button"
@@ -288,6 +345,21 @@
         </button>
       </div>
     </div>
+    </div>
+
+    <!-- VIEW B & C: DAILY/OVERDUE TASKS & CRM CALLING (FLOW 2) -->
+    <div v-if="activeUserTab === 'tasks' || activeUserTab === 'crm'" style="margin-top: 4px;">
+      <CrmCallingView
+        ref="crmCallingRef"
+        :token="token"
+        :api-base="apiBase"
+        :is-admin-view="false"
+        :initial-bucket="crmInitialBucket"
+        @logout="$emit('logout')"
+        @show-toast="(m, t) => $emit('show-toast', m, t)"
+        @counts-updated="onTaskCountsUpdated"
+      />
+    </div>
 
     <!-- Modals -->
     <RecordDetailModal
@@ -308,9 +380,10 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import RecordDetailModal from './RecordDetailModal.vue'
 import ChangePasswordModal from './ChangePasswordModal.vue'
+import CrmCallingView from './CrmCallingView.vue'
 
 const props = defineProps({
   token: { type: String, required: true },
@@ -319,6 +392,12 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['logout', 'switch-to-admin', 'show-toast'])
+
+const activeUserTab = ref('search') // 'search' | 'tasks' | 'crm'
+const crmInitialBucket = ref('all')
+const crmCallingRef = ref(null)
+const taskCounts = ref({ all: 0, overdue: 0, daily: 0, uncalled: 0, closed: 0 })
+const leadMap = ref({})
 
 const searchQuery = ref('')
 const lastQueriedText = ref('')
@@ -336,24 +415,80 @@ const selectedRecord = ref(null)
 const showChangePassword = ref(false)
 
 const userEmailInitial = computed(() => {
-  return (props.user?.email || 'U').charAt(0).toUpperCase()
+  return (props.user?.display_name || props.user?.email || 'U').charAt(0).toUpperCase()
 })
+
+const onTaskCountsUpdated = (c) => {
+  if (c) taskCounts.value = c
+}
+
+const fetchTaskCounts = async () => {
+  try {
+    const res = await fetch(`${props.apiBase}/api/crm/leads?task_bucket=all&limit=1`, {
+      headers: { Authorization: `Bearer ${props.token}` }
+    })
+    if (res.ok) {
+      const data = await res.json()
+      if (data.counts) taskCounts.value = data.counts
+    }
+  } catch (err) {
+    console.error('Failed to fetch task counts', err)
+  }
+}
+
+const openTasksTab = () => {
+  crmInitialBucket.value = taskCounts.value.overdue > 0 ? 'overdue' : 'daily'
+  activeUserTab.value = 'tasks'
+  if (crmCallingRef.value) {
+    crmCallingRef.value.selectBucket(crmInitialBucket.value)
+  }
+}
+
+const openCrmTab = () => {
+  crmInitialBucket.value = 'all'
+  activeUserTab.value = 'crm'
+  if (crmCallingRef.value) {
+    crmCallingRef.value.selectBucket('all')
+  }
+}
+
+const isMobileNumber = (text) => {
+  if (!text) return false
+  const digits = text.replace(/\D/g, '')
+  const hasLetters = /[A-Za-z]/.test(text)
+  return !hasLetters && (
+    digits.length === 10 ||
+    (digits.length === 11 && digits.startsWith('0')) ||
+    (digits.length === 12 && digits.startsWith('91'))
+  )
+}
 
 const handleSearch = () => {
   const q = searchQuery.value.trim()
 
   if (!q) {
-    emit('show-toast', 'Please enter a vehicle registration number.', 'error')
+    emit('show-toast', 'Please enter a vehicle number or 10-digit mobile number.', 'error')
     return
   }
 
   const clean = q.replace(/[^A-Za-z0-9]/g, '').toUpperCase()
+  const digitsOnly = q.replace(/\D/g, '')
   const hasDigits = /\d/.test(clean)
   const hasLetters = /[A-Z]/.test(clean)
 
-  // Validate format: vehicle numbers require digits, letters, and at least 4 alphanumeric chars
-  if (clean.length < 4 || !hasDigits || !hasLetters) {
-    emit('show-toast', 'Please enter a valid vehicle number (e.g. MH12SM5430).', 'error')
+  const is10DigitMobile = !hasLetters && (
+    digitsOnly.length === 10 ||
+    (digitsOnly.length === 11 && digitsOnly.startsWith('0')) ||
+    (digitsOnly.length === 12 && digitsOnly.startsWith('91'))
+  )
+  const isVehicleFormat = (clean.length >= 4 && hasDigits && hasLetters)
+
+  if (!is10DigitMobile && !isVehicleFormat) {
+    if (digitsOnly.length > 0 && !hasLetters && digitsOnly.length !== 10) {
+      emit('show-toast', 'Mobile search requires a 10-digit number.', 'error')
+    } else {
+      emit('show-toast', 'Please enter a valid vehicle number or 10-digit mobile number.', 'error')
+    }
     records.value = []
     totalCount.value = 0
     hasSearched.value = true
@@ -363,6 +498,7 @@ const handleSearch = () => {
 
   hasSearched.value = true
   lastQueriedText.value = q
+  page.value = 1
   fetchSearchResults()
 }
 
@@ -421,6 +557,7 @@ const fetchSearchResults = async () => {
     records.value = data.data || []
     totalCount.value = data.total || 0
     totalPages.value = data.total_pages || 1
+    leadMap.value = (data.crm_meta && data.crm_meta.lead_map) ? data.crm_meta.lead_map : {}
     if (data.latency_ms !== undefined) {
       searchLatencyMs.value = data.latency_ms
     } else {
@@ -430,9 +567,16 @@ const fetchSearchResults = async () => {
 
     // Trigger toast notification based on result
     if (records.value.length === 0) {
-      emit('show-toast', `No record found for vehicle "${lastQueriedText.value}".`, 'error')
+      emit('show-toast', `No record found for "${lastQueriedText.value}".`, 'error')
     } else {
-      emit('show-toast', `Vehicle found: ${records.value[0].reg_no}`, 'success')
+      const addedCnt = (data.crm_meta && data.crm_meta.auto_added_reg_nos) ? data.crm_meta.auto_added_reg_nos.length : 0
+      const isMobile = isMobileNumber(lastQueriedText.value)
+      if (isMobile) {
+        emit('show-toast', `Found ${totalCount.value} record(s) for mobile ${lastQueriedText.value}${addedCnt ? ' • Added to CRM' : ''}`, 'success')
+      } else {
+        emit('show-toast', `Vehicle found: ${records.value[0].reg_no}${addedCnt ? ' • Added to CRM Calling' : ''}`, 'success')
+      }
+      fetchTaskCounts()
     }
   } catch (err) {
     console.error('Search error:', err)
@@ -441,6 +585,29 @@ const fetchSearchResults = async () => {
     loading.value = false
   }
 }
+
+const addManualToCrm = async (record) => {
+  try {
+    const res = await fetch(`${props.apiBase}/api/crm/leads`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${props.token}`
+      },
+      body: JSON.stringify(record)
+    })
+    const data = await res.json()
+    if (!res.ok) throw new Error(data.detail || 'Failed to add lead')
+    const reg = (record.reg_no || '').toUpperCase()
+    leadMap.value = { ...leadMap.value, [reg]: data.lead_id }
+    emit('show-toast', `Added ${reg} to CRM Calling!`, 'success')
+    fetchTaskCounts()
+  } catch (err) {
+    emit('show-toast', err.message, 'error')
+  }
+}
+
+onMounted(fetchTaskCounts)
 </script>
 
 <style scoped>
@@ -736,6 +903,106 @@ const fetchSearchResults = async () => {
   .btn-detail-link {
     flex: 1;
     order: 3;
+  }
+}
+
+.mobile-search-container.wide-crm {
+  max-width: 1180px;
+}
+
+.rm-nav-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  padding: 5px;
+  border-radius: 12px;
+  margin-bottom: 14px;
+}
+
+.rm-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #475569;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.rm-nav-btn:hover {
+  background: rgba(255, 255, 255, 0.7);
+  color: #0f172a;
+}
+
+.rm-nav-btn.active {
+  background: #ffffff;
+  color: #2563eb;
+  font-weight: 700;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
+.nav-count-badge {
+  font-size: 0.7rem;
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 999px;
+  line-height: 1.4;
+}
+
+.nav-count-badge.danger {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.nav-count-badge.primary {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.nav-count-badge.neutral {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.crm-added-btn {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  font-weight: 700;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.crm-added-btn:hover {
+  background: #bbf7d0;
+}
+
+.crm-add-btn {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  font-weight: 700;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.crm-add-btn:hover {
+  background: #dbeafe;
+}
+
+@media (max-width: 560px) {
+  .rm-nav-bar {
+    grid-template-columns: 1fr;
   }
 }
 </style>

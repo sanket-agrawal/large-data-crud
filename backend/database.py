@@ -397,9 +397,11 @@ def search_records(
         columns = ["id", "reg_no", "rto", "reg_date", "name", "address", "pincode", "make", "model_variant", "mobile", "source_file", "source_sheet"]
 
         # =====================================================================
-        # STRICT REGISTRATION NUMBER SEARCH (STANDARD USERS)
-        # Guarantees zero data leaks: only vehicle registration number is queried.
-        # Queries without digits (e.g. 'khara', 'pune') are rejected instantly.
+        # STRICT LOOKUP (STANDARD USERS):
+        # 1. 10-Digit Mobile Number (Index lookup on idx_mobile)
+        # 2. Vehicle Registration Number (Index lookup on idx_reg_no)
+        # Guarantees zero data leaks: only specific vehicle or exact mobile number.
+        # Queries without digits or short text (e.g. 'khara', 'pune', '9822') are rejected instantly.
         # =====================================================================
         if strict_reg_no:
             if not q_raw:
@@ -415,11 +417,69 @@ def search_records(
                 }
 
             clean_alnum = re.sub(r'[^A-Za-z0-9]', '', q_raw).upper()
-            has_digits = any(c.isdigit() for c in clean_alnum)
+            raw_digits = re.sub(r'\D', '', q_raw)
+            has_digits = bool(raw_digits)
             has_letters = any(c.isalpha() for c in clean_alnum)
 
+            # -----------------------------------------------------------------
+            # 1. EXACT 10-DIGIT MOBILE NUMBER LOOKUP
+            # Supports exact 10 digits, +91-prefixed, 0-prefixed, spaces, dashes
+            # -----------------------------------------------------------------
+            target_mobile = None
+            if len(raw_digits) == 10 and not has_letters:
+                target_mobile = raw_digits
+            elif len(raw_digits) == 11 and raw_digits.startswith('0') and not has_letters:
+                target_mobile = raw_digits[1:]
+            elif len(raw_digits) == 12 and raw_digits.startswith('91') and not has_letters:
+                target_mobile = raw_digits[2:]
+
+            if target_mobile:
+                offset = (page - 1) * limit
+                mob_sql = f"""
+                    SELECT id, reg_no, rto, reg_date, name, address, pincode, make, model_variant, mobile, source_file, source_sheet
+                    FROM records
+                    WHERE mobile = ?{filter_sql}
+                    LIMIT ? OFFSET ?;
+                """
+                rows = conn.execute(mob_sql, [target_mobile] + filter_params + [limit, offset]).fetchall()
+                t_end = time.perf_counter()
+                if rows:
+                    if len(rows) < limit and page == 1:
+                        total_count = len(rows)
+                    else:
+                        total_count = conn.execute(
+                            f"SELECT count(*) FROM records WHERE mobile = ?{filter_sql};",
+                            [target_mobile] + filter_params
+                        ).fetchone()[0]
+                    total_pages = (total_count + limit - 1) // limit if total_count > 0 else 1
+                    return {
+                        "total": total_count,
+                        "page": page,
+                        "limit": limit,
+                        "total_pages": total_pages,
+                        "has_more": (page < total_pages),
+                        "latency_ms": round((t_end - t_start) * 1000, 2),
+                        "search_strategy": "exact_mobile",
+                        "data": [_enrich_record(dict(zip(columns, row))) for row in rows]
+                    }
+                else:
+                    return {
+                        "total": 0,
+                        "page": page,
+                        "limit": limit,
+                        "total_pages": 0,
+                        "has_more": False,
+                        "latency_ms": round((t_end - t_start) * 1000, 2),
+                        "search_strategy": "mobile_not_found",
+                        "data": []
+                    }
+
+            # -----------------------------------------------------------------
+            # 2. VEHICLE REGISTRATION NUMBER LOOKUP
             # Must contain both digits and letters and have at least 4 alphanumeric characters
             # Instantly rejects broad non-vehicle text (e.g. 'khara', 'pune', 'katraj')
+            # and short numbers (e.g. '9822', '1234')
+            # -----------------------------------------------------------------
             if len(clean_alnum) < 4 or not has_digits or not has_letters:
                 t_end = time.perf_counter()
                 return {
@@ -429,7 +489,7 @@ def search_records(
                     "total_pages": 0,
                     "has_more": False,
                     "latency_ms": round((t_end - t_start) * 1000, 2),
-                    "search_strategy": "invalid_reg_no_format",
+                    "search_strategy": "invalid_format",
                     "data": []
                 }
 
